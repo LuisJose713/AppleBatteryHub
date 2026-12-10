@@ -1,0 +1,67 @@
+name: Apple Battery Hub - build and tests only
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: battery-hub-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  core:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify checkout and Swift toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          swift --version
+      - name: Test portable battery model and alerts
+        run: swift test
+  native:
+    runs-on: macos-15
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scheme: Hub-iOS
+            destination: generic/platform=iOS Simulator
+          - scheme: Hub-macOS
+            destination: generic/platform=macOS
+          - scheme: Hub-watchOS
+            destination: generic/platform=watchOS Simulator
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify checkout and SDKs
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          xcodebuild -version
+          xcodebuild -showsdks
+      - name: Generate native project
+        run: |
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+          xcodegen generate
+          xcodebuild -list -project AppleBatteryHub.xcodeproj
+      - name: Compile and link unsigned development targets
+        env:
+          SCHEME: ${{ matrix.scheme }}
+          DESTINATION: ${{ matrix.destination }}
+        run: |
+          xcodebuild -project AppleBatteryHub.xcodeproj -scheme "$SCHEME" \
+            -configuration Debug -destination "$DESTINATION" \
+            -derivedDataPath "$RUNNER_TEMP/battery-build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Clean temporary build
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/battery-build"
+          echo 'Compilation only. No release, signed package, upload, or physical battery validation.'
