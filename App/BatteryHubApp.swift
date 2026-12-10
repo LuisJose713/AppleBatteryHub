@@ -1,63 +1,85 @@
 import SwiftUI
+import WidgetKit
 import BatteryCore
+#if os(macOS)
+import AppKit
+#endif
 
 @main struct BatteryHubApp: App {
     @StateObject private var store = HubStore()
     var body: some Scene {
-        WindowGroup { HubView(store: store) }
+        WindowGroup { SettingsView(store: store) }
         #if os(macOS)
-        MenuBarExtra("Battery Hub", systemImage: "battery.75percent") {
-            HubView(store: store).frame(width: 340)
+        MenuBarExtra {
+            MenuPanel(store: store).frame(width: 290)
+        } label: {
+            let readings = store.preferences.selected(store.ledger.readings, limit: 4)
+            if readings.isEmpty { Image(systemName: "battery.75percent") }
+            else {
+                HStack(spacing: 7) {
+                    ForEach(readings) { d in
+                        HStack(spacing: 2) {
+                            Image(systemName: d.kind.symbol)
+                            Text("\(d.percent)%\(d.isStale() ? "·" : "")").monospacedDigit()
+                        }
+                    }
+                }
+            }
         }.menuBarExtraStyle(.window)
         #endif
     }
 }
-
-struct HubView: View {
+private struct SettingsView: View {
     @ObservedObject var store: HubStore
     @Environment(\.scenePhase) private var phase
-    @ScaledMetric(relativeTo: .body) private var minimumCardWidth = 270.0
-
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                header
-                HStack {
-                    Label("Dispositivos", systemImage: "square.grid.2x2")
-                        .font(.headline)
-                    Spacer()
-                    Text("\(store.ledger.readings.count)").font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
+        Form {
+            Section("Widget") {
+                Picker("Indicador", selection: $store.preferences.style) {
+                    Text("Circular").tag(WidgetPreferences.Style.circular)
+                    Text("Barras").tag(WidgetPreferences.Style.bar)
+                    Text("Minimalista").tag(WidgetPreferences.Style.minimal)
                 }
-                if store.ledger.readings.isEmpty {
-                    ContentUnavailableView("Sin lecturas", systemImage: "battery.0percent",
-                        description: Text("Abre Battery Hub en tus dispositivos para registrar su batería."))
-                } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: minimumCardWidth), spacing: 12)], spacing: 12) {
-                        ForEach(store.ledger.readings) { BatteryRow(reading: $0) }
-                    }
+                Picker("Color", selection: $store.preferences.accent) {
+                    Text("Verde").tag(WidgetPreferences.Accent.green)
+                    Text("Azul").tag(WidgetPreferences.Accent.blue)
+                    Text("Morado").tag(WidgetPreferences.Accent.purple)
+                    Text("Rosa").tag(WidgetPreferences.Accent.pink)
+                    Text("Naranja").tag(WidgetPreferences.Accent.orange)
                 }
-                VStack(alignment: .leading, spacing: 12) {
-                    if !store.localAvailable {
-                        Label("Batería local no disponible", systemImage: "info.circle")
-                    }
-                    Label("AirPods: lectura aún no disponible.", systemImage: "airpods")
-                    Divider()
-                    Toggle("Avisos de batería", isOn: Binding(get: { store.alerts }, set: { enabled in
-                        if enabled { Task { await store.requestAlerts() } }
-                        else { store.alerts = false }
-                    }))
-                    Text("Actualización con la app activa. Las lecturas antiguas se identifican; no son datos en tiempo real.")
-                        .font(.caption).foregroundStyle(.secondary)
+                Picker("Fondo", selection: $store.preferences.background) {
+                    Text("Sistema").tag(WidgetPreferences.Background.system)
+                    Text("Oscuro").tag(WidgetPreferences.Background.dark)
+                    Text("Claro").tag(WidgetPreferences.Background.light)
                 }
-                .font(.subheadline)
-                .padding(16)
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20))
+                Text("Los tamaños se eligen en el selector de widgets del sistema. Los ajustes se aplican a los widgets de este dispositivo.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            .padding(20)
-            .frame(maxWidth: 1080)
-            .frame(maxWidth: .infinity)
+            Section("Dispositivos visibles") {
+                ForEach(DeviceKind.allCases, id: \.self) { kind in
+                    Toggle(isOn: Binding(get: { store.preferences.visibleKinds.contains(kind) },
+                                         set: { enabled in
+                        if enabled { store.preferences.visibleKinds.insert(kind) }
+                        else { store.preferences.visibleKinds.remove(kind) }
+                    })) { Label(kind.title, systemImage: kind.symbol) }
+                    .disabled(kind == .airpods || kind == .caseAirpods)
+                }
+                Text("AirPods y estuche: lectura pendiente.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Sincronización") {
+                Label(store.cloudAvailable ? "iCloud disponible" : "Solo datos locales",
+                      systemImage: store.cloudAvailable ? "icloud" : "icloud.slash")
+                Button("Actualizar lecturas") { store.refresh() }
+                Toggle("Avisos de batería", isOn: Binding(get: { store.alerts }, set: { enabled in
+                    if enabled { Task { await store.requestAlerts() } }
+                    else { store.alerts = false }
+                }))
+                Text("Los widgets muestran las últimas lecturas disponibles; un reloj indica datos antiguos. iOS y macOS deciden cuándo se actualizan.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
+        .formStyle(.grouped)
+        .navigationTitle("Battery Hub")
         .task {
             while !Task.isCancelled {
                 if phase == .active { store.refresh() }
@@ -66,63 +88,43 @@ struct HubView: View {
         }
         .onChange(of: phase) { _, new in if new == .active { store.refresh() } }
     }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Battery Hub").font(.largeTitle.bold())
-                    Text("La energía de tu ecosistema").font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                Button { store.refresh() } label: {
-                    Image(systemName: "arrow.clockwise").font(.headline).padding(8)
-                }.buttonStyle(.bordered).accessibilityLabel("Actualizar baterías")
-            }
-            Label(store.cloudAvailable ? "iCloud disponible" : "Solo datos locales",
-                  systemImage: store.cloudAvailable ? "icloud" : "icloud.slash")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+}
+private extension DeviceKind {
+    var title: String {
+        switch self {
+        case .phone: return "iPhone"
+        case .tablet: return "iPad"
+        case .mac: return "Mac"
+        case .watch: return "Apple Watch"
+        case .airpods: return "AirPods"
+        case .caseAirpods: return "Estuche"
         }
     }
 }
-
-struct BatteryRow: View {
-    let reading: BatteryReading
-    private var tint: Color {
-        reading.isStale() ? .secondary : reading.percent <= 20 ? .red : .green
-    }
+#if os(macOS)
+private struct MenuPanel: View {
+    @ObservedObject var store: HubStore
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(spacing: 10) {
+            let readings = store.preferences.selected(store.ledger.readings, limit: 8)
+            if readings.isEmpty { Text("—").accessibilityLabel("Sin lecturas") }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 48))], spacing: 10) {
+                ForEach(readings) { d in
+                    VStack(spacing: 4) {
+                        Image(systemName: d.kind.symbol)
+                        Text("\(d.percent)%").monospacedDigit().font(.headline)
+                        if d.isStale() { Image(systemName: "clock").font(.caption2).foregroundStyle(.secondary) }
+                        else if d.charging == true { Image(systemName: "bolt.fill").font(.caption2).foregroundStyle(.green) }
+                    }.accessibilityLabel("\(d.name), \(d.percent) por ciento\(d.isStale() ? ", lectura antigua" : "")")
+                }
+            }
             HStack {
-                Image(systemName: reading.kind.symbol)
-                    .font(.title2).frame(width: 42, height: 42)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                    .accessibilityHidden(true)
+                Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                    .accessibilityLabel("Actualizar")
                 Spacer()
-                if reading.charging == true {
-                    Label("Cargando", systemImage: "bolt.fill").font(.caption).foregroundStyle(.green)
-                }
+                Button("Salir") { NSApplication.shared.terminate(nil) }
             }
-            Text(reading.name).font(.headline).lineLimit(2)
-            HStack(alignment: .firstTextBaseline) {
-                Text("\(reading.percent)%").font(.system(.largeTitle, design: .rounded).weight(.semibold))
-                    .monospacedDigit()
-                Spacer()
-                if reading.isStale() {
-                    Label("Antigua", systemImage: "clock").font(.caption).foregroundStyle(.orange)
-                }
-            }
-            ProgressView(value: Double(reading.percent), total: 100).tint(tint)
-                .accessibilityHidden(true)
-            HStack(spacing: 4) {
-                Text("Actualizada")
-                Text(reading.observedAt, style: .relative)
-            }.font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20))
-        .accessibilityElement(children: .combine)
+        }.padding(12).task { store.refresh() }
     }
 }
+#endif

@@ -19,11 +19,20 @@ import WatchConnectivity
     @Published private(set) var ledger = BatteryLedger()
     @Published private(set) var localAvailable = false
     @Published private(set) var cloudAvailable = false
+    @Published var preferences = WidgetPreferences() {
+        didSet {
+            if let data = try? JSONEncoder().encode(preferences) {
+                shared?.set(data, forKey: WidgetPreferences.key)
+                WidgetCenter.shared.reloadTimelines(ofKind: "BatteryHub")
+            }
+        }
+    }
     @Published var alerts = false { didSet { defaults.set(alerts, forKey: "alerts") } }
     override init() {
         if let value = UserDefaults.standard.string(forKey: "deviceID"), let uuid = UUID(uuidString: value) { id = uuid }
         else { let uuid = UUID(); id = uuid; UserDefaults.standard.set(uuid.uuidString, forKey: "deviceID") }
         super.init()
+        preferences = .decode(shared?.data(forKey: WidgetPreferences.key))
         alerts = defaults.bool(forKey: "alerts")
         if let data = shared?.data(forKey: Self.cacheKey) { ledger = BatteryLedger.decode(data) }
         observer = NotificationCenter.default.addObserver(forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification, object: cloud, queue: .main) { [weak self] _ in Task { @MainActor in self?.importCloud() } }
